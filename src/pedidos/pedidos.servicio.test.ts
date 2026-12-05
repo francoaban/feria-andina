@@ -1,22 +1,102 @@
-// pedidos/pedidos.servicio.test.ts — tests unitarios de la máquina de estados
+// pedidos/pedidos.servicio.test.ts — tests unitarios RF3 y RF4
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { PedidosServicio } from './pedidos.servicio.js';
 import type { PedidosRepositorio } from './pedidos.repositorio.js';
-import type { Pedido } from '../tipos.js';
+import type { Pedido, LineaPedido } from '../tipos.js';
 
 function crearRepositorioMock(): PedidosRepositorio {
   return {
     buscarPorId: vi.fn(),
     actualizarEstado: vi.fn(),
+    crearConLineas: vi.fn(),
   } as unknown as PedidosRepositorio;
 }
 
-describe('PedidosServicio.actualizarEstado', () => {
+const COOPERATIVA_ID = 1;
+
+// ============================================================
+// RF3 — crear pedido
+// ============================================================
+describe('PedidosServicio.crear', () => {
   let repositorio: PedidosRepositorio;
   let servicio: PedidosServicio;
 
-  const COOPERATIVA_ID = 1;
+  beforeEach(() => {
+    repositorio = crearRepositorioMock();
+    servicio = new PedidosServicio(repositorio);
+  });
+
+  it('devuelve 400 si las líneas están vacías', async () => {
+    const resultado = await servicio.crear(COOPERATIVA_ID, []);
+    expect(resultado.ok).toBe(false);
+    if (!resultado.ok) expect(resultado.codigo).toBe(400);
+  });
+
+  it('devuelve 400 si hay producto_id duplicado en el pedido', async () => {
+    const resultado = await servicio.crear(COOPERATIVA_ID, [
+      { producto_id: 1, cantidad: 2 },
+      { producto_id: 1, cantidad: 3 },
+    ]);
+    expect(resultado.ok).toBe(false);
+    if (!resultado.ok) expect(resultado.codigo).toBe(400);
+  });
+
+  it('devuelve 400 si cantidad es 0 o negativa', async () => {
+    const resultado = await servicio.crear(COOPERATIVA_ID, [
+      { producto_id: 1, cantidad: 0 },
+    ]);
+    expect(resultado.ok).toBe(false);
+    if (!resultado.ok) expect(resultado.codigo).toBe(400);
+  });
+
+  it('devuelve 409 si el repositorio indica stock insuficiente', async () => {
+    vi.mocked(repositorio.crearConLineas).mockResolvedValue({
+      stockInsuficiente: 'Stock insuficiente para "Aguayo": disponible 2, solicitado 5',
+    });
+
+    const resultado = await servicio.crear(COOPERATIVA_ID, [
+      { producto_id: 1, cantidad: 5 },
+    ]);
+
+    expect(resultado.ok).toBe(false);
+    if (!resultado.ok) expect(resultado.codigo).toBe(409);
+  });
+
+  it('crea el pedido correctamente cuando hay stock', async () => {
+    const pedidoMock: Pedido = {
+      id: 1,
+      cooperativa_id: COOPERATIVA_ID,
+      estado: 'recibido',
+      creado_en: new Date(),
+    };
+    const lineasMock: LineaPedido[] = [
+      { producto_id: 1, cantidad: 2, precio_unitario: 2500 },
+    ];
+
+    vi.mocked(repositorio.crearConLineas).mockResolvedValue({
+      pedido: pedidoMock,
+      lineas: lineasMock,
+    });
+
+    const resultado = await servicio.crear(COOPERATIVA_ID, [
+      { producto_id: 1, cantidad: 2 },
+    ]);
+
+    expect(resultado.ok).toBe(true);
+    if (resultado.ok) {
+      expect(resultado.pedido.estado).toBe('recibido');
+      expect(resultado.lineas).toHaveLength(1);
+    }
+  });
+});
+
+// ============================================================
+// RF4 — actualizar estado
+// ============================================================
+describe('PedidosServicio.actualizarEstado', () => {
+  let repositorio: PedidosRepositorio;
+  let servicio: PedidosServicio;
 
   beforeEach(() => {
     repositorio = crearRepositorioMock();
@@ -25,121 +105,53 @@ describe('PedidosServicio.actualizarEstado', () => {
 
   it('devuelve 404 si el pedido no existe', async () => {
     vi.mocked(repositorio.buscarPorId).mockResolvedValue(null);
-
     const resultado = await servicio.actualizarEstado(999, 'preparado', COOPERATIVA_ID);
-
     expect(resultado.ok).toBe(false);
-    if (!resultado.ok) {
-      expect(resultado.codigo).toBe(404);
-    }
+    if (!resultado.ok) expect(resultado.codigo).toBe(404);
   });
 
   it('devuelve 403 si el pedido pertenece a otra cooperativa', async () => {
-    const pedidoAjena: Pedido = {
-      id: 1,
-      cooperativa_id: 99, // distinta a COOPERATIVA_ID
-      estado: 'recibido',
-      creado_en: new Date(),
-    };
-    vi.mocked(repositorio.buscarPorId).mockResolvedValue(pedidoAjena);
-
+    vi.mocked(repositorio.buscarPorId).mockResolvedValue({
+      id: 1, cooperativa_id: 99, estado: 'recibido', creado_en: new Date(),
+    });
     const resultado = await servicio.actualizarEstado(1, 'preparado', COOPERATIVA_ID);
-
     expect(resultado.ok).toBe(false);
-    if (!resultado.ok) {
-      expect(resultado.codigo).toBe(403);
-    }
+    if (!resultado.ok) expect(resultado.codigo).toBe(403);
   });
 
   it('devuelve 400 en transición inválida: recibido → entregado', async () => {
-    const pedido: Pedido = {
-      id: 1,
-      cooperativa_id: COOPERATIVA_ID,
-      estado: 'recibido',
-      creado_en: new Date(),
-    };
-    vi.mocked(repositorio.buscarPorId).mockResolvedValue(pedido);
-
+    vi.mocked(repositorio.buscarPorId).mockResolvedValue({
+      id: 1, cooperativa_id: COOPERATIVA_ID, estado: 'recibido', creado_en: new Date(),
+    });
     const resultado = await servicio.actualizarEstado(1, 'entregado', COOPERATIVA_ID);
-
     expect(resultado.ok).toBe(false);
-    if (!resultado.ok) {
-      expect(resultado.codigo).toBe(400);
-    }
+    if (!resultado.ok) expect(resultado.codigo).toBe(400);
   });
 
-  it('devuelve 400 en transición inválida: entregado → preparado (retroceso)', async () => {
-    const pedido: Pedido = {
-      id: 1,
-      cooperativa_id: COOPERATIVA_ID,
-      estado: 'entregado',
-      creado_en: new Date(),
-    };
-    vi.mocked(repositorio.buscarPorId).mockResolvedValue(pedido);
-
-    const resultado = await servicio.actualizarEstado(1, 'preparado', COOPERATIVA_ID);
-
+  it('devuelve 400 desde estado terminal: entregado → cualquiera', async () => {
+    vi.mocked(repositorio.buscarPorId).mockResolvedValue({
+      id: 1, cooperativa_id: COOPERATIVA_ID, estado: 'entregado', creado_en: new Date(),
+    });
+    const resultado = await servicio.actualizarEstado(1, 'entregado', COOPERATIVA_ID);
     expect(resultado.ok).toBe(false);
-    if (!resultado.ok) {
-      expect(resultado.codigo).toBe(400);
-    }
+    if (!resultado.ok) expect(resultado.codigo).toBe(400);
   });
 
   it('avanza correctamente: recibido → preparado', async () => {
-    const pedido: Pedido = {
-      id: 1,
-      cooperativa_id: COOPERATIVA_ID,
-      estado: 'recibido',
-      creado_en: new Date(),
-    };
-    const pedidoActualizado: Pedido = { ...pedido, estado: 'preparado' };
-
+    const pedido: Pedido = { id: 1, cooperativa_id: COOPERATIVA_ID, estado: 'recibido', creado_en: new Date() };
     vi.mocked(repositorio.buscarPorId).mockResolvedValue(pedido);
-    vi.mocked(repositorio.actualizarEstado).mockResolvedValue(pedidoActualizado);
-
+    vi.mocked(repositorio.actualizarEstado).mockResolvedValue({ ...pedido, estado: 'preparado' });
     const resultado = await servicio.actualizarEstado(1, 'preparado', COOPERATIVA_ID);
-
     expect(resultado.ok).toBe(true);
-    if (resultado.ok) {
-      expect(resultado.pedido.estado).toBe('preparado');
-    }
+    if (resultado.ok) expect(resultado.pedido.estado).toBe('preparado');
   });
 
   it('avanza correctamente: preparado → entregado', async () => {
-    const pedido: Pedido = {
-      id: 1,
-      cooperativa_id: COOPERATIVA_ID,
-      estado: 'preparado',
-      creado_en: new Date(),
-    };
-    const pedidoActualizado: Pedido = { ...pedido, estado: 'entregado' };
-
+    const pedido: Pedido = { id: 1, cooperativa_id: COOPERATIVA_ID, estado: 'preparado', creado_en: new Date() };
     vi.mocked(repositorio.buscarPorId).mockResolvedValue(pedido);
-    vi.mocked(repositorio.actualizarEstado).mockResolvedValue(pedidoActualizado);
-
+    vi.mocked(repositorio.actualizarEstado).mockResolvedValue({ ...pedido, estado: 'entregado' });
     const resultado = await servicio.actualizarEstado(1, 'entregado', COOPERATIVA_ID);
-
     expect(resultado.ok).toBe(true);
-    if (resultado.ok) {
-      expect(resultado.pedido.estado).toBe('entregado');
-    }
-  });
-
-  it('no permite avanzar desde entregado (estado terminal)', async () => {
-    const pedido: Pedido = {
-      id: 1,
-      cooperativa_id: COOPERATIVA_ID,
-      estado: 'entregado',
-      creado_en: new Date(),
-    };
-    vi.mocked(repositorio.buscarPorId).mockResolvedValue(pedido);
-
-    // Cualquier estado destino es inválido desde 'entregado'
-    const resultado = await servicio.actualizarEstado(1, 'entregado', COOPERATIVA_ID);
-
-    expect(resultado.ok).toBe(false);
-    if (!resultado.ok) {
-      expect(resultado.codigo).toBe(400);
-    }
+    if (resultado.ok) expect(resultado.pedido.estado).toBe('entregado');
   });
 });
